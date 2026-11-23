@@ -75,61 +75,73 @@ router.put('/update-profile', verifyToken, async (req, res) => {
 });
 
 router.get('/dashboard-stats', verifyToken, async (req, res) => {
-    try {
-        const sellerId = req.user.id;
+  try {
+    const sellerId = req.user.id;
 
-        // 1. Get all products owned by this seller
-        const sellerProducts = await Product.find({ sellerId });
-        const productIdsStr = sellerProducts.map(p => p._id.toString());
-        
-        // Count products that are currently in stock
-        const activeProductsCount = sellerProducts.filter(p => p.inStock !== false).length;
+    // 1. Get all products owned by this seller
+    const sellerProducts = await Product.find({ sellerId });
+    const productIdsStr = sellerProducts.map((p) => p._id.toString());
 
-        // 2. Get all orders containing any of this seller's products
-        const orders = await Order.find({ 'items.productId': { $in: sellerProducts.map(p => p._id) } });
+    // Count products that are currently in stock
+    const activeProductsCount = sellerProducts.filter((p) => p.inStock !== false).length;
 
-        let newOrdersCount = 0;
-        let activeOrdersCount = 0;
-        let todaysEarnings = 0;
+    // 2. Get all orders containing any of this seller's products
+    const orders = await Order.find({
+      'items.productId': { $in: sellerProducts.map((p) => p._id) }
+    });
 
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
+    let newOrdersCount = 0;
+    let activeOrdersCount = 0;
+    let completedTodayCount = 0;
+    let todaysEarnings = 0;
 
-        orders.forEach(order => {
-            const status = order.orderStatus || 'Pending';
+    // Start of today in IST (UTC+5:30) so Render's UTC clock matches local day boundaries
+    const now = new Date();
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const istNow = new Date(now.getTime() + istOffsetMs);
+    istNow.setUTCHours(0, 0, 0, 0);
+    const startOfToday = new Date(istNow.getTime() - istOffsetMs);
 
-            // New Orders (Just placed, waiting for seller action)
-            if (status === 'Pending' || status === 'Placed') {
-                newOrdersCount++;
-            }
+    orders.forEach((order) => {
+      const status = order.orderStatus || 'Pending';
+      const isToday = order.createdAt && new Date(order.createdAt) >= startOfToday;
 
-            // Active Orders (Not yet delivered or cancelled)
-            if (status !== 'Delivered' && status !== 'Cancelled') {
-                activeOrdersCount++;
-            }
+      // New Orders (Just placed, waiting for seller action)
+      if (status === 'Pending' || status === 'Placed') {
+        newOrdersCount++;
+      }
 
-            // Today's Earnings (Only summing the items belonging to THIS seller)
-            const isToday = new Date(order.createdAt) >= startOfToday;
-            if (isToday && order.paymentStatus === 'Paid') {
-                order.items.forEach(item => {
-                    if (item.productId && productIdsStr.includes(item.productId.toString())) {
-                        todaysEarnings += (item.price * item.quantity);
-                    }
-                });
-            }
-        });
+      // Active Orders (Not yet delivered or cancelled)
+      if (status !== 'Delivered' && status !== 'Cancelled') {
+        activeOrdersCount++;
+      }
 
-        res.json({
-            newOrders: newOrdersCount,
-            activeOrders: activeOrdersCount,
-            activeProducts: activeProductsCount,
-            todaysEarnings: todaysEarnings
-        });
+      // Completed Today & Today's Earnings (using full order.totalAmount on delivered orders)
+      if (isToday && status === 'Delivered') {
+        completedTodayCount++;
 
-    } catch (error) {
-        console.error("Dashboard Stats Error:", error);
-        res.status(500).json({ error: 'Failed to fetch dashboard stats' });
-    }
+        const hasSellerItem = Array.isArray(order.items) &&
+          order.items.some(
+            (item) => item.productId && productIdsStr.includes(item.productId.toString())
+          );
+
+        if (hasSellerItem) {
+          todaysEarnings += Number(order.totalAmount) || 0;
+        }
+      }
+    });
+
+    res.json({
+      newOrders: newOrdersCount,
+      activeOrders: activeOrdersCount,
+      completedToday: completedTodayCount,
+      activeProducts: activeProductsCount,
+      todaysEarnings
+    });
+  } catch (error) {
+    console.error('Dashboard Stats Error:', error);
+    res.status(500).json({ error: 'Failed to fetch dashboard stats' });
+  }
 });
 
 //Delivery Partner Section

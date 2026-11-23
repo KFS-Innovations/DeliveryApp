@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Product = require('../models/Product');
 const verifyToken = require('../middleware/verifyToken');
@@ -61,9 +62,13 @@ router.put('/:id', verifyToken, async (req, res) => {
   try {
     const productId = req.params.id;
 
+    if (!mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({ success: false, error: 'Invalid product ID' });
+    }
+
     const product = await Product.findOne({ _id: productId, sellerId: req.user.id });
     if (!product) {
-      return res.status(403).json({ error: 'Not authorized to edit this product' });
+      return res.status(403).json({ success: false, error: 'Not authorized to edit this product' });
     }
 
     const updates = pickAllowedFields(req.body);
@@ -81,7 +86,39 @@ router.put('/:id', verifyToken, async (req, res) => {
   }
 });
 
-// 4. GET ALL PRODUCTS (Public route for the Buyer App Home Screen)
+// 4. DELETE PRODUCT (Seller only)
+router.delete('/:id', verifyToken, async (req, res) => {
+  try {
+    const productId = req.params.id;
+
+    if (!mongoose.Types.ObjectId.isValid(productId)) {
+      return res.status(400).json({ success: false, error: 'Invalid product ID' });
+    }
+
+    const deletedProduct = await Product.findOneAndDelete({
+      _id: productId,
+      sellerId: req.user.id
+    });
+
+    if (!deletedProduct) {
+      return res.status(404).json({
+        success: false,
+        error: 'Product not found or not authorized to delete this product'
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: 'Product deleted successfully',
+      deletedId: deletedProduct._id
+    });
+  } catch (error) {
+    console.error('Delete Product Error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to delete product' });
+  }
+});
+
+// 5. GET ALL PRODUCTS (Public route for the Buyer App Home Screen)
 router.get('/', async (req, res) => {
   try {
     const productsList = await Product.find().populate(
