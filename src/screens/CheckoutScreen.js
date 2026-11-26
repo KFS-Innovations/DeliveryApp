@@ -1,5 +1,5 @@
 import { useFocusEffect } from '@react-navigation/native';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { 
     View, 
     Text, 
@@ -31,12 +31,53 @@ const THEME = {
     surfaceActive: '#ECFDF5'
 };
 
+const TIME_SLOTS = [
+    { id: '08-09', label: '8:00 AM – 9:00 AM', hour: 8, minute: 0 },
+    { id: '10-11', label: '10:00 AM – 11:00 AM', hour: 10, minute: 0 },
+    { id: '13-14', label: '1:00 PM – 2:00 PM', hour: 13, minute: 0 },
+    { id: '17-18', label: '5:00 PM – 6:00 PM', hour: 17, minute: 0 },
+    { id: '19-20', label: '7:00 PM – 8:00 PM', hour: 19, minute: 0 },
+];
+
+const formatShortDate = (dateObj) =>
+    dateObj.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+
+const buildNext15Days = () => {
+    const now = new Date();
+    const days = [];
+
+    for (let offset = 1; offset <= 15; offset++) {
+        const d = new Date(now);
+        d.setDate(now.getDate() + offset);
+        d.setHours(0, 0, 0, 0);
+
+        const dayLabel = offset === 1 ? 'Tomorrow' : formatShortDate(d);
+        const weekday = d.toLocaleDateString('en-IN', { weekday: 'short' });
+
+        days.push({
+            offset,
+            date: d,
+            dayLabel,
+            weekday,
+            fullDayText: offset === 1 ? 'Tomorrow' : `${weekday}, ${formatShortDate(d)}`,
+        });
+    }
+
+    return days;
+};
+
 export default function CheckoutScreen({ navigation }) {
     const [loading, setLoading] = useState(true);
     const [subtotal, setSubtotal] = useState(0);
     const [deliveryFee, setDeliveryFee] = useState(0);
     
     const [paymentMethod, setPaymentMethod] = useState('upi'); 
+
+    // Order scheduling state across the next 15 days (default: instant delivery)
+    const [deliveryType, setDeliveryType] = useState('instant'); // 'instant' | 'scheduled'
+    const upcomingDays = useMemo(() => buildNext15Days(), []);
+    const [selectedDayOffset, setSelectedDayOffset] = useState(1);
+    const [selectedSlotId, setSelectedSlotId] = useState(TIME_SLOTS[1].id);
     
     // Active address loaded from AsyncStorage
     const [activeAddress, setActiveAddress] = useState("Please select or add an address"); 
@@ -66,7 +107,6 @@ export default function CheckoutScreen({ navigation }) {
         setLoading(false);
     };
 
-    // Load active address text stored from Home/SavedAddresses screen
     const loadActiveAddressFromStorage = async () => {
         try {
             const cached = await AsyncStorage.getItem('cachedAddress');
@@ -81,12 +121,9 @@ export default function CheckoutScreen({ navigation }) {
     const fetchCheckoutData = async () => {
         try {
             const token = await AsyncStorage.getItem('authToken');
-            
-            // --- NEW: Grab live coordinates from storage ---
             const activeLat = await AsyncStorage.getItem('activeLat');
             const activeLng = await AsyncStorage.getItem('activeLng');
 
-            // --- NEW: Append coordinates to the URL ---
             const CART_API_URL = `${process.env.EXPO_PUBLIC_API_URL}/api/cart?lat=${activeLat}&lng=${activeLng}`;
 
             const cartRes = await fetch(CART_API_URL, {
@@ -186,9 +223,27 @@ export default function CheckoutScreen({ navigation }) {
 
     const totalAmount = subtotal + deliveryFee;
 
+    const selectedSchedule = useMemo(() => {
+        const dayObj = upcomingDays.find((d) => d.offset === selectedDayOffset) || upcomingDays[0];
+        const slotObj = TIME_SLOTS.find((s) => s.id === selectedSlotId) || TIME_SLOTS[0];
+        const slotDate = new Date(dayObj.date);
+        slotDate.setHours(slotObj.hour, slotObj.minute, 0, 0);
+
+        return {
+            ...dayObj,
+            ...slotObj,
+            scheduledFor: slotDate.toISOString(),
+            fullLabel: `${dayObj.fullDayText}, ${slotObj.label}`,
+        };
+    }, [upcomingDays, selectedDayOffset, selectedSlotId]);
+
     const handlePlaceOrder = async () => {
         if (activeAddress === "Please select or add an address" || activeAddress === "Failed to load address") {
             return Alert.alert("Delivery Address", "Please select or add a delivery address before placing your order.");
+        }
+
+        if (deliveryType === 'scheduled' && !selectedSchedule) {
+            return Alert.alert("Delivery Time", "Please choose a day and time slot within the next 15 days.");
         }
 
         try {
@@ -196,6 +251,19 @@ export default function CheckoutScreen({ navigation }) {
             const myUserId = await AsyncStorage.getItem('userId'); 
             const activeLat = await AsyncStorage.getItem('activeLat');
             const activeLng = await AsyncStorage.getItem('activeLng');
+
+            const schedulePayload =
+                deliveryType === 'scheduled'
+                    ? {
+                          deliveryType: 'scheduled',
+                          scheduledFor: selectedSchedule.scheduledFor,
+                          scheduledSlotLabel: selectedSchedule.fullLabel,
+                      }
+                    : {
+                          deliveryType: 'instant',
+                          scheduledFor: null,
+                          scheduledSlotLabel: '',
+                      };
 
             const API_URL = `${process.env.EXPO_PUBLIC_API_URL}/api/payment/generate-link`;
             const response = await fetch(API_URL, {
@@ -210,21 +278,20 @@ export default function CheckoutScreen({ navigation }) {
                     deliveryAddress: activeAddress,
                     paymentMethod: paymentMethod,
                     latitude: activeLat ? parseFloat(activeLat) : null,
-                    longitude: activeLng ? parseFloat(activeLng) : null
+                    longitude: activeLng ? parseFloat(activeLng) : null,
+                    ...schedulePayload
                 }) 
             });
             
             const data = await response.json();
             
-            // Catch 15km distance block or validation errors from backend
             if (!response.ok) {
                 Alert.alert("Delivery Restricted", data.error || "Selected location exceeds the 15km delivery limit.");
                 return; 
             }
 
-            // If backend recalculated a new delivery fee/total, sync it to frontend state
             if (data.totalAmount) {
-                setSubtotal(data.totalAmount - deliveryFee); // Keeps calculations synced if needed
+                setSubtotal(data.totalAmount - deliveryFee);
             }
             
             if (data.payment_url) {
@@ -265,7 +332,9 @@ export default function CheckoutScreen({ navigation }) {
             if (data.success) {
                 Alert.alert(
                     "Payment Successful!", 
-                    "Your order is being processed securely.",
+                    deliveryType === 'scheduled'
+                        ? `Your order is scheduled for ${selectedSchedule.fullLabel}.`
+                        : "Your order is being processed securely.",
                     [{ text: "OK", onPress: () => navigation.replace('MainTabs') }] 
                 );
             } else {
@@ -325,7 +394,6 @@ export default function CheckoutScreen({ navigation }) {
                         </View>
                     </View>
                     
-                    {/* Add New Address Button */}
                     <TouchableOpacity 
                         style={styles.addNewAddressBtn} 
                         onPress={() => setAddressModalVisible(true)}
@@ -333,6 +401,127 @@ export default function CheckoutScreen({ navigation }) {
                         <Feather name="plus" size={18} color={THEME.primary} />
                         <Text style={styles.addNewAddressText}>Add New Address</Text>
                     </TouchableOpacity>
+                </View>
+
+                <Text style={styles.sectionTitle}>Delivery Timing</Text>
+                <View style={styles.card}>
+                    <View style={styles.scheduleModeRow}>
+                        <TouchableOpacity
+                            style={[
+                                styles.scheduleModeBtn,
+                                deliveryType === 'instant' && styles.scheduleModeBtnActive
+                            ]}
+                            onPress={() => setDeliveryType('instant')}
+                        >
+                            <Feather
+                                name="zap"
+                                size={16}
+                                color={deliveryType === 'instant' ? THEME.primary : THEME.textMuted}
+                            />
+                            <Text
+                                style={[
+                                    styles.scheduleModeText,
+                                    deliveryType === 'instant' && styles.scheduleModeTextActive
+                                ]}
+                            >
+                                Deliver Now
+                            </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                            style={[
+                                styles.scheduleModeBtn,
+                                deliveryType === 'scheduled' && styles.scheduleModeBtnActive
+                            ]}
+                            onPress={() => setDeliveryType('scheduled')}
+                        >
+                            <Feather
+                                name="calendar"
+                                size={16}
+                                color={deliveryType === 'scheduled' ? THEME.primary : THEME.textMuted}
+                            />
+                            <Text
+                                style={[
+                                    styles.scheduleModeText,
+                                    deliveryType === 'scheduled' && styles.scheduleModeTextActive
+                                ]}
+                            >
+                                Schedule Order
+                            </Text>
+                        </TouchableOpacity>
+                    </View>
+
+                    {deliveryType === 'scheduled' && (
+                        <View style={styles.slotsContainer}>
+                            <Text style={styles.slotsHelperText}>
+                                Choose a day:
+                            </Text>
+                            <ScrollView
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                contentContainerStyle={styles.daysRow}
+                            >
+                                {upcomingDays.map((day) => {
+                                    const isDaySelected = day.offset === selectedDayOffset;
+                                    return (
+                                        <TouchableOpacity
+                                            key={day.offset}
+                                            style={[
+                                                styles.dayChip,
+                                                isDaySelected && styles.dayChipSelected
+                                            ]}
+                                            onPress={() => setSelectedDayOffset(day.offset)}
+                                        >
+                                            <Text
+                                                style={[
+                                                    styles.dayWeekdayText,
+                                                    isDaySelected && styles.dayTextSelected
+                                                ]}
+                                            >
+                                                {day.weekday}
+                                            </Text>
+                                            <Text
+                                                style={[
+                                                    styles.dayDateText,
+                                                    isDaySelected && styles.dayTextSelected
+                                                ]}
+                                            >
+                                                {day.dayLabel}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </ScrollView>
+
+                            <Text style={[styles.slotsHelperText, { marginTop: 14 }]}>
+                                Select a time slot:
+                            </Text>
+                            <View style={styles.slotsWrap}>
+                                {TIME_SLOTS.map((slot) => {
+                                    const isSelected = slot.id === selectedSlotId;
+                                    return (
+                                        <TouchableOpacity
+                                            key={slot.id}
+                                            style={[
+                                                styles.slotChip,
+                                                isSelected && styles.slotChipSelected
+                                            ]}
+                                            onPress={() => setSelectedSlotId(slot.id)}
+                                        >
+                                            <Text
+                                                style={[
+                                                    styles.slotChipText,
+                                                    isSelected && styles.slotChipTextSelected
+                                                ]}
+                                            >
+                                                {slot.label}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    );
+                                })}
+                            </View>
+                        </View>
+                    )}
                 </View>
 
                 <Text style={styles.sectionTitle}>Order Summary</Text>
@@ -371,7 +560,9 @@ export default function CheckoutScreen({ navigation }) {
 
             <View style={styles.footer}>
                 <View style={styles.footerTextContainer}>
-                    <Text style={styles.footerLabel}>Amount Payable</Text>
+                    <Text style={styles.footerLabel}>
+                        {deliveryType === 'scheduled' ? selectedSchedule.fullLabel : 'Amount Payable'}
+                    </Text>
                     <Text style={styles.footerAmount}>₹{totalAmount.toFixed(2)}</Text>
                 </View>
                 <TouchableOpacity style={styles.placeOrderBtn} onPress={handlePlaceOrder}>
@@ -502,6 +693,62 @@ const styles = StyleSheet.create({
         marginTop: 8,
     },
     addNewAddressText: { fontSize: 14, fontWeight: '700', color: THEME.primary, marginLeft: 6 },
+
+    scheduleModeRow: { flexDirection: 'row', gap: 10 },
+    scheduleModeBtn: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        paddingVertical: 11,
+        paddingHorizontal: 12,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: THEME.border,
+        backgroundColor: THEME.background,
+    },
+    scheduleModeBtnActive: {
+        borderColor: THEME.primary,
+        backgroundColor: THEME.surfaceActive,
+    },
+    scheduleModeText: { fontSize: 14, fontWeight: '600', color: THEME.textMuted },
+    scheduleModeTextActive: { color: THEME.success, fontWeight: '700' },
+    slotsContainer: { marginTop: 14 },
+    slotsHelperText: { fontSize: 13, color: THEME.textMuted, marginBottom: 10, fontWeight: '500' },
+    daysRow: { gap: 8, paddingRight: 4 },
+    dayChip: {
+        minWidth: 74,
+        paddingVertical: 8,
+        paddingHorizontal: 10,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: THEME.border,
+        backgroundColor: THEME.background,
+        alignItems: 'center',
+    },
+    dayChipSelected: {
+        borderColor: THEME.primary,
+        backgroundColor: THEME.primary,
+    },
+    dayWeekdayText: { fontSize: 11, fontWeight: '600', color: THEME.textMuted, marginBottom: 2 },
+    dayDateText: { fontSize: 12, fontWeight: '700', color: THEME.textDark },
+    dayTextSelected: { color: '#FFFFFF' },
+    slotsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    slotChip: {
+        paddingVertical: 8,
+        paddingHorizontal: 12,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: THEME.border,
+        backgroundColor: THEME.card,
+    },
+    slotChipSelected: {
+        borderColor: THEME.primary,
+        backgroundColor: THEME.primary,
+    },
+    slotChipText: { fontSize: 12, fontWeight: '600', color: THEME.textDark },
+    slotChipTextSelected: { color: '#FFFFFF', fontWeight: '700' },
     
     summaryRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 },
     summaryText: { fontSize: 14, color: THEME.textMuted, fontWeight: '500' },

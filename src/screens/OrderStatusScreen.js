@@ -12,7 +12,7 @@ import {
     Alert
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Feather, Ionicons } from '@expo/vector-icons';
+import { Feather } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const THEME = {
@@ -33,6 +33,24 @@ const STATUS_STEPS = [
     { id: 'Out for Delivery', label: 'Out for Delivery', desc: 'Your order is on the way' },
     { id: 'Delivered', label: 'Delivered', desc: 'Enjoy your purchase!' }
 ];
+
+const formatScheduledSlot = (orderData) => {
+    if (!orderData || orderData.deliveryType !== 'scheduled') return null;
+    if (orderData.scheduledSlotLabel) return orderData.scheduledSlotLabel;
+    if (!orderData.scheduledFor) return 'Scheduled Delivery';
+
+    const dt = new Date(orderData.scheduledFor);
+    if (Number.isNaN(dt.getTime())) return 'Scheduled Delivery';
+
+    return dt.toLocaleString('en-IN', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+    });
+};
 
 export default function OrderStatusScreen({ route, navigation }) {
     const { orderId } = route.params;
@@ -81,7 +99,6 @@ export default function OrderStatusScreen({ route, navigation }) {
     };
 
     const handleCallSeller = () => {
-        // UPDATED: Added fallback for nested sellerId contact number
         const sellerPhone = order?.items?.[0]?.productId?.sellerId?.contactNumber || order?.items?.[0]?.productId?.sellerPhone || '+919876543210';
         Linking.openURL(`tel:${sellerPhone}`).catch(err => {
             Alert.alert("Error", "Could not open phone dialer.");
@@ -180,9 +197,10 @@ export default function OrderStatusScreen({ route, navigation }) {
     }
 
     const isCancelled = order.orderStatus === 'Cancelled';
+    const isScheduled = order.deliveryType === 'scheduled';
+    const scheduledLabel = formatScheduledSlot(order);
     const activeStepIndex = getActiveStepIndex();
     
-    // UPDATED: Added fallbacks for nested sellerId shopName and contactNumber
     const shopName = order?.items?.[0]?.productId?.sellerId?.shopName || order?.items?.[0]?.productId?.shop || "Official Store";
     const shopPhone = order?.items?.[0]?.productId?.sellerId?.contactNumber || order?.items?.[0]?.productId?.sellerPhone || "+91 98765 43210";
 
@@ -219,14 +237,28 @@ export default function OrderStatusScreen({ route, navigation }) {
                     <>
                         <View style={styles.etaCard}>
                             <View style={styles.etaHeader}>
-                                <Feather name="clock" size={24} color={THEME.primary} />
+                                <Feather
+                                    name={isScheduled ? "calendar" : "clock"}
+                                    size={22}
+                                    color={THEME.primary}
+                                />
                                 <Text style={styles.etaTitle}>
-                                    {order.orderStatus === 'Delivered' ? 'Delivered Successfully' : 'Estimated Arrival'}
+                                    {order.orderStatus === 'Delivered'
+                                        ? 'Delivered Successfully'
+                                        : isScheduled
+                                            ? 'Scheduled Delivery'
+                                            : 'Estimated Arrival'}
                                 </Text>
                             </View>
+
                             {order.orderStatus !== 'Delivered' && (
-                                <Text style={styles.etaTime}>{getEstimatedTime(order.orderStatus, order)}</Text>
+                                isScheduled ? (
+                                    <Text style={styles.scheduledSlotText}>{scheduledLabel}</Text>
+                                ) : (
+                                    <Text style={styles.etaTime}>{getEstimatedTime(order.orderStatus, order)}</Text>
+                                )
                             )}
+
                             <View style={styles.amountBadge}>
                                 <Text style={styles.amountText}>{order.paymentMethod === 'cod' ? 'To Pay:' : 'Paid:'} ₹{order.totalAmount}</Text>
                             </View>
@@ -315,6 +347,15 @@ export default function OrderStatusScreen({ route, navigation }) {
 
                 <View style={[styles.card, { marginTop: 20 }]}>
                     <Text style={styles.sectionTitle}>Order Summary</Text>
+
+                    {isScheduled && scheduledLabel && (
+                        <View style={styles.summaryRow}>
+                            <Text style={styles.summaryLabel}>Scheduled Slot</Text>
+                            <Text style={[styles.summaryValue, { color: THEME.success, fontWeight: '700' }]}>
+                                {scheduledLabel}
+                            </Text>
+                        </View>
+                    )}
                     
                     {order.items?.map((item, index) => {
                         const product = item.productId;
@@ -389,6 +430,7 @@ const styles = StyleSheet.create({
     etaHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
     etaTitle: { fontSize: 15, fontWeight: '600', color: THEME.textMuted, marginLeft: 8 },
     etaTime: { fontSize: 32, fontWeight: '800', color: THEME.textDark, marginBottom: 16 },
+    scheduledSlotText: { fontSize: 18, fontWeight: '800', color: THEME.textDark, textAlign: 'center', marginBottom: 16 },
     amountBadge: { backgroundColor: '#ECFDF5', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 },
     amountText: { fontSize: 14, fontWeight: '700', color: THEME.primary },
     

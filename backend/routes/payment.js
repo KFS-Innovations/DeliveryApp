@@ -16,6 +16,58 @@ const razorpay = new Razorpay({
     key_secret: process.env.RAZORPAY_KEY_SECRET
 });
 
+const MAX_SCHEDULE_DAYS = 15;
+
+const normalizeSchedulePayload = (body = {}) => {
+    const rawType = body.deliveryType === 'scheduled' ? 'scheduled' : 'instant';
+
+    if (rawType === 'instant') {
+        return {
+            valid: true,
+            schedule: {
+                deliveryType: 'instant',
+                scheduledFor: null,
+                scheduledSlotLabel: ''
+            }
+        };
+    }
+
+    if (!body.scheduledFor) {
+        return { valid: false, error: 'Please select a date and time slot for scheduled delivery.' };
+    }
+
+    const parsedDate = new Date(body.scheduledFor);
+    if (Number.isNaN(parsedDate.getTime())) {
+        return { valid: false, error: 'Invalid scheduled delivery date/time.' };
+    }
+
+    const now = new Date();
+    const maxAllowedDate = new Date(now.getTime() + MAX_SCHEDULE_DAYS * 24 * 60 * 60 * 1000);
+    maxAllowedDate.setHours(23, 59, 59, 999);
+
+    if (parsedDate <= now) {
+        return { valid: false, error: 'Scheduled time must be in the future.' };
+    }
+
+    if (parsedDate > maxAllowedDate) {
+        return {
+            valid: false,
+            error: `Orders can only be scheduled up to ${MAX_SCHEDULE_DAYS} days in advance.`
+        };
+    }
+
+    return {
+        valid: true,
+        schedule: {
+            deliveryType: 'scheduled',
+            scheduledFor: parsedDate,
+            scheduledSlotLabel: typeof body.scheduledSlotLabel === 'string'
+                ? body.scheduledSlotLabel.trim()
+                : ''
+        }
+    };
+};
+
 // 1. GENERATE LINK ROUTE WITH DYNAMIC DISTANCE & DELIVERY FEE RE-CALCULATION
 router.post('/generate-link', async (req, res) => {
     try {
@@ -23,6 +75,11 @@ router.post('/generate-link', async (req, res) => {
         
         if (!userId) {
             return res.status(400).json({ error: "User ID is required." });
+        }
+
+        const scheduleCheck = normalizeSchedulePayload(req.body);
+        if (!scheduleCheck.valid) {
+            return res.status(400).json({ error: scheduleCheck.error });
         }
 
         const user = await User.findById(userId);
@@ -57,7 +114,7 @@ router.post('/generate-link', async (req, res) => {
             const product = item.productId;
             if (!product) continue;
 
-            const numericPrice = parseFloat(product.price.replace(/[^0-9.]/g, '')) || 0;
+            const numericPrice = parseFloat(String(product.price).replace(/[^0-9.]/g, '')) || 0;
             subtotal += numericPrice * item.quantity;
 
             // FIX: Access storeLocation from populated sellerId
@@ -90,15 +147,23 @@ router.post('/generate-link', async (req, res) => {
         const paymentLinkRequest = {
             amount: Math.round(finalTotalAmount * 100), 
             currency: "INR",
-            description: "Food Delivery Order",
+            description: scheduleCheck.schedule.deliveryType === 'scheduled'
+                ? `Scheduled Delivery (${scheduleCheck.schedule.scheduledSlotLabel || 'Next 15 Days'})`
+                : "Food Delivery Order",
             customer: {
                 name: name || user?.name || "Customer",
                 contact: phone || user?.phone || "+910000000000",
                 email: email || user?.email || "no-reply@yourdomain.com"
             },
             notes: {
-                userId: userId,
-                deliveryAddress: deliveryAddress,
+                userId: String(userId),
+                deliveryAddress: deliveryAddress || "",
+                paymentMethod: paymentMethod || "razorpay",
+                deliveryType: scheduleCheck.schedule.deliveryType,
+                scheduledFor: scheduleCheck.schedule.scheduledFor
+                    ? scheduleCheck.schedule.scheduledFor.toISOString()
+                    : "",
+                scheduledSlotLabel: scheduleCheck.schedule.scheduledSlotLabel
             },
             notify: { sms: false, email: false },
             reminder_enable: false,
@@ -107,7 +172,13 @@ router.post('/generate-link', async (req, res) => {
         };
     
         const paymentLink = await razorpay.paymentLink.create(paymentLinkRequest);
-        res.json({ payment_url: paymentLink.short_url, totalAmount: finalTotalAmount });
+        res.json({
+            payment_url: paymentLink.short_url,
+            totalAmount: finalTotalAmount,
+            deliveryType: scheduleCheck.schedule.deliveryType,
+            scheduledFor: scheduleCheck.schedule.scheduledFor,
+            scheduledSlotLabel: scheduleCheck.schedule.scheduledSlotLabel
+        });
         
     } catch (error) {
         console.error("Razorpay Link Error:", error);
@@ -160,10 +231,14 @@ router.post('/webhook', express.json(), async (req, res) => {
             
             if (event === 'payment_link.paid') {
                 const paymentLinkData = req.body.payload.payment_link.entity;
+                const notes = paymentLinkData.notes || {};
                 
-                const userId = paymentLinkData.notes ? paymentLinkData.notes.userId : null; 
-                const deliveryAddress = paymentLinkData.notes ? paymentLinkData.notes.deliveryAddress : "Address missing";
+                const userId = notes.userId || null; 
+                const deliveryAddress = notes.deliveryAddress || "Address missing";
                 const paymentId = paymentLinkData.id;
+                const deliveryType = notes.deliveryType === 'scheduled' ? 'scheduled' : 'instant';
+                const scheduledFor = notes.scheduledFor ? new Date(notes.scheduledFor) : null;
+                const scheduledSlotLabel = notes.scheduledSlotLabel || '';
 
                 if (!userId) {
                     console.error("❌ Webhook ignored: No userId found in payment notes.");
@@ -181,17 +256,20 @@ router.post('/webhook', express.json(), async (req, res) => {
                         const orderItems = validItems.map(item => ({
                             productId: item.productId._id,
                             quantity: item.quantity,
-                            price: parseFloat(item.productId.price.replace(/[^0-9.]/g, ''))
+                            price: parseFloat(String(item.productId.price).replace(/[^0-9.]/g, ''))
                         }));
 
                         const newOrder = new Order({
                             userId: userId,
                             items: orderItems,
                             totalAmount: (paymentLinkData.amount / 100), 
-                            paymentMethod: 'razorpay',
+                            paymentMethod: notes.paymentMethod || 'razorpay',
                             paymentStatus: 'Paid',
                             transactionId: paymentId,
-                            deliveryAddress: deliveryAddress
+                            deliveryAddress: deliveryAddress,
+                            deliveryType,
+                            scheduledFor: scheduledFor && !Number.isNaN(scheduledFor.getTime()) ? scheduledFor : null,
+                            scheduledSlotLabel
                         });
 
                         await newOrder.save();

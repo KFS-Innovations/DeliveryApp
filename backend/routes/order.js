@@ -2,13 +2,71 @@ const express = require('express');
 const router = express.Router();
 const Order = require('../models/Order');
 const Cart = require('../models/Cart');
-const Product = require('../models/Product'); // Using plural Products matching your schema
+const Product = require('../models/Product');
 const verifyToken = require('../middleware/verifyToken');
+
+const MAX_SCHEDULE_DAYS = 15;
+
+const normalizeSchedulePayload = (body = {}) => {
+    const rawType = body.deliveryType === 'scheduled' ? 'scheduled' : 'instant';
+
+    if (rawType === 'instant') {
+        return {
+            valid: true,
+            schedule: {
+                deliveryType: 'instant',
+                scheduledFor: null,
+                scheduledSlotLabel: ''
+            }
+        };
+    }
+
+    if (!body.scheduledFor) {
+        return { valid: false, error: 'Please select a date and time slot for scheduled delivery' };
+    }
+
+    const parsedDate = new Date(body.scheduledFor);
+    if (Number.isNaN(parsedDate.getTime())) {
+        return { valid: false, error: 'Invalid scheduled delivery date/time' };
+    }
+
+    const now = new Date();
+    const maxAllowedDate = new Date(now.getTime() + MAX_SCHEDULE_DAYS * 24 * 60 * 60 * 1000);
+    maxAllowedDate.setHours(23, 59, 59, 999);
+
+    if (parsedDate <= now) {
+        return { valid: false, error: 'Scheduled time must be in the future' };
+    }
+
+    if (parsedDate > maxAllowedDate) {
+        return {
+            valid: false,
+            error: `Orders can only be scheduled up to ${MAX_SCHEDULE_DAYS} days in advance`
+        };
+    }
+
+    return {
+        valid: true,
+        schedule: {
+            deliveryType: 'scheduled',
+            scheduledFor: parsedDate,
+            scheduledSlotLabel: typeof body.scheduledSlotLabel === 'string'
+                ? body.scheduledSlotLabel.trim()
+                : ''
+        }
+    };
+};
 
 // 1. PLACE NEW ORDER
 router.post('/place', verifyToken, async (req, res) => {
     try {
         const { paymentMethod, deliveryAddress, totalAmount } = req.body;
+        const scheduleCheck = normalizeSchedulePayload(req.body);
+
+        if (!scheduleCheck.valid) {
+            return res.status(400).json({ error: scheduleCheck.error });
+        }
+
         const cart = await Cart.findOne({ userId: req.user.id }).populate('items.productId');
         
         if (!cart || cart.items.length === 0) {
@@ -18,7 +76,7 @@ router.post('/place', verifyToken, async (req, res) => {
         const orderItems = cart.items.map(item => ({
             productId: item.productId._id,
             quantity: item.quantity,
-            price: parseFloat(item.productId.price.replace(/[^0-9.]/g, ''))
+            price: parseFloat(String(item.productId.price).replace(/[^0-9.]/g, ''))
         }));
 
         const newOrder = new Order({
@@ -27,7 +85,8 @@ router.post('/place', verifyToken, async (req, res) => {
             totalAmount: totalAmount,
             deliveryAddress: deliveryAddress,
             paymentMethod: paymentMethod,
-            paymentStatus: paymentMethod === 'cod' ? 'Pending' : 'Paid'
+            paymentStatus: paymentMethod === 'cod' ? 'Pending' : 'Paid',
+            ...scheduleCheck.schedule
         });
 
         await newOrder.save();
@@ -35,7 +94,14 @@ router.post('/place', verifyToken, async (req, res) => {
         cart.items = [];
         await cart.save();
 
-        res.json({ success: true, message: 'Order placed successfully!', orderId: newOrder._id });
+        res.json({
+            success: true,
+            message: 'Order placed successfully!',
+            orderId: newOrder._id,
+            deliveryType: newOrder.deliveryType,
+            scheduledFor: newOrder.scheduledFor,
+            scheduledSlotLabel: newOrder.scheduledSlotLabel
+        });
 
     } catch (error) {
         console.error("Place Order Error:", error);
@@ -52,7 +118,7 @@ router.get('/history', verifyToken, async (req, res) => {
                 select: 'name image price sellerId', 
                 populate: {
                     path: 'sellerId',
-                    select: 'shopName' // Deep populate shop name for history list
+                    select: 'shopName'
                 }
             })
             .sort({ createdAt: -1 });
@@ -64,11 +130,9 @@ router.get('/history', verifyToken, async (req, res) => {
     }
 });
 
-// --- NEW SELLER ROUTE ---
 // 2.5 GET ORDERS SPECIFIC TO THE LOGGED-IN SELLER (MUST BE ABOVE /:id)
 router.get('/seller', verifyToken, async (req, res) => {
     try {
-        // Step A: Find all products that belong to this seller's ID
         const sellerProducts = await Product.find({ sellerId: req.user.id }).select('_id');
         const sellerProductIds = sellerProducts.map(product => product._id);
 
@@ -76,16 +140,14 @@ router.get('/seller', verifyToken, async (req, res) => {
             return res.json({ success: true, orders: [] }); 
         }
 
-        // Step B: Find all orders containing this seller's products AND populate the User
         const orders = await Order.find({ 'items.productId': { $in: sellerProductIds } })
-            .populate('userId', 'name phone') // <-- ADD THIS LINE to fetch the buyer's name and phone
+            .populate('userId', 'name phone')
             .populate({
                 path: 'items.productId',
                 select: 'name image price sellerId',
             })
             .sort({ createdAt: -1 });
 
-        // Step C: Filter the order items array so the seller only sees their own products 
         const sellerSpecificOrders = orders.map(order => {
             const orderObj = order.toObject();
             
@@ -106,7 +168,6 @@ router.get('/seller', verifyToken, async (req, res) => {
 // 3. GET SINGLE ORDER STATUS
 router.get('/:id', verifyToken, async (req, res) => {
     try {
-        // --- DEEP POPULATION APPLIED HERE ---
         const order = await Order.findById(req.params.id).populate({
             path: 'items.productId',
             populate: {
@@ -136,7 +197,6 @@ router.put('/:id/status', verifyToken, async (req, res) => {
 
         order.orderStatus = orderStatus;
 
-        // NEW: Save the delivery partner info if it was provided
         if (deliveryPartner) {
             order.deliveryPartner = deliveryPartner;
         }

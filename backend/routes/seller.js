@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const Seller = require('../models/Seller'); 
+const Seller = require('../models/Seller');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const DeliveryPartner = require('../models/DeliveryPartner');
@@ -10,7 +10,6 @@ const verifyToken = require('../middleware/verifyToken');
 // 1. Get Seller Profile (GET /api/seller/profile)
 router.get('/profile', verifyToken, async (req, res) => {
     try {
-        // req.user.id comes from your verifyToken middleware
         const seller = await Seller.findById(req.user.id).select('-password'); 
         
         if (!seller) {
@@ -35,7 +34,6 @@ router.put('/update-profile', verifyToken, async (req, res) => {
             return res.status(404).json({ error: 'Seller profile not found' });
         }
 
-        // If the email is being changed, verify the new email isn't already taken
         if (email && email !== seller.email) {
             const emailExists = await Seller.findOne({ email });
             if (emailExists) {
@@ -43,12 +41,10 @@ router.put('/update-profile', verifyToken, async (req, res) => {
             }
         }
 
-        // Update basic details
         if (shopName) seller.shopName = shopName;
         if (email) seller.email = email;
         if (contactNumber) seller.contactNumber = contactNumber;
 
-        // Update store location securely
         if (storeLocation && storeLocation.address && storeLocation.latitude && storeLocation.longitude) {
             seller.storeLocation = {
                 address: storeLocation.address,
@@ -59,7 +55,6 @@ router.put('/update-profile', verifyToken, async (req, res) => {
 
         await seller.save();
 
-        // Return the updated seller (excluding password)
         const updatedSeller = await Seller.findById(req.user.id).select('-password');
         
         res.json({ 
@@ -94,17 +89,42 @@ router.get('/dashboard-stats', verifyToken, async (req, res) => {
     let activeOrdersCount = 0;
     let completedTodayCount = 0;
     let todaysEarnings = 0;
+    let scheduledOrdersCount = 0;
+    let scheduledDueTodayCount = 0;
 
-    // Start of today in IST (UTC+5:30) so Render's UTC clock matches local day boundaries
+    // Start & end of today in IST (UTC+5:30) so Render's UTC clock matches local day boundaries
     const now = new Date();
     const istOffsetMs = 5.5 * 60 * 60 * 1000;
     const istNow = new Date(now.getTime() + istOffsetMs);
     istNow.setUTCHours(0, 0, 0, 0);
     const startOfToday = new Date(istNow.getTime() - istOffsetMs);
+    const endOfToday = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000 - 1);
 
     orders.forEach((order) => {
       const status = order.orderStatus || 'Pending';
-      const isToday = order.createdAt && new Date(order.createdAt) >= startOfToday;
+      const isClosed = status === 'Delivered' || status === 'Cancelled';
+      const isScheduled = order.deliveryType === 'scheduled';
+
+      const createdAtDate = order.createdAt ? new Date(order.createdAt) : null;
+      const scheduledForDate = order.scheduledFor ? new Date(order.scheduledFor) : null;
+
+      const isCreatedToday =
+        createdAtDate && !Number.isNaN(createdAtDate.getTime()) && createdAtDate >= startOfToday;
+
+      const isScheduledForToday =
+        isScheduled &&
+        scheduledForDate &&
+        !Number.isNaN(scheduledForDate.getTime()) &&
+        scheduledForDate >= startOfToday &&
+        scheduledForDate <= endOfToday;
+
+      // Track open scheduled orders & ones due today
+      if (isScheduled && !isClosed) {
+        scheduledOrdersCount++;
+        if (isScheduledForToday) {
+          scheduledDueTodayCount++;
+        }
+      }
 
       // New Orders (Just placed, waiting for seller action)
       if (status === 'Pending' || status === 'Placed') {
@@ -112,15 +132,18 @@ router.get('/dashboard-stats', verifyToken, async (req, res) => {
       }
 
       // Active Orders (Not yet delivered or cancelled)
-      if (status !== 'Delivered' && status !== 'Cancelled') {
+      if (!isClosed) {
         activeOrdersCount++;
       }
 
-      // Completed Today & Today's Earnings (using full order.totalAmount on delivered orders)
-      if (isToday && status === 'Delivered') {
+      // Completed Today & Today's Earnings (includes orders placed today OR scheduled for today)
+      const countsForToday = isScheduled ? isScheduledForToday || isCreatedToday : isCreatedToday;
+
+      if (countsForToday && status === 'Delivered') {
         completedTodayCount++;
 
-        const hasSellerItem = Array.isArray(order.items) &&
+        const hasSellerItem =
+          Array.isArray(order.items) &&
           order.items.some(
             (item) => item.productId && productIdsStr.includes(item.productId.toString())
           );
@@ -136,7 +159,9 @@ router.get('/dashboard-stats', verifyToken, async (req, res) => {
       activeOrders: activeOrdersCount,
       completedToday: completedTodayCount,
       activeProducts: activeProductsCount,
-      todaysEarnings
+      todaysEarnings,
+      scheduledOrders: scheduledOrdersCount,
+      scheduledDueToday: scheduledDueTodayCount
     });
   } catch (error) {
     console.error('Dashboard Stats Error:', error);
@@ -144,7 +169,7 @@ router.get('/dashboard-stats', verifyToken, async (req, res) => {
   }
 });
 
-//Delivery Partner Section
+// Delivery Partner Section
 router.get('/delivery-partners', verifyToken, async (req, res) => {
     try {
         const partners = await DeliveryPartner.find({ sellerId: req.user.id }).sort({ createdAt: -1 });
@@ -155,7 +180,6 @@ router.get('/delivery-partners', verifyToken, async (req, res) => {
     }
 });
 
-// 2. Add a new delivery partner
 router.post('/delivery-partners', verifyToken, async (req, res) => {
     try {
         const { name, phone, vehicleType, vehicleNumber } = req.body;
@@ -180,12 +204,11 @@ router.post('/delivery-partners', verifyToken, async (req, res) => {
     }
 });
 
-// 3. Update delivery partner status (Active/Inactive)
 router.put('/delivery-partners/:id/status', verifyToken, async (req, res) => {
     try {
         const { status } = req.body;
         const partner = await DeliveryPartner.findOneAndUpdate(
-            { _id: req.params.id, sellerId: req.user.id }, // Ensure the seller owns this partner
+            { _id: req.params.id, sellerId: req.user.id },
             { status: status },
             { new: true }
         );
@@ -201,7 +224,6 @@ router.put('/delivery-partners/:id/status', verifyToken, async (req, res) => {
     }
 });
 
-// 4. Delete a delivery partner
 router.delete('/delivery-partners/:id', verifyToken, async (req, res) => {
     try {
         const partner = await DeliveryPartner.findOneAndDelete({ 
@@ -239,6 +261,5 @@ router.patch('/status', verifyToken, async (req, res) => {
     res.status(500).json({ error: 'Failed to update store status' });
   }
 });
-
 
 module.exports = router;

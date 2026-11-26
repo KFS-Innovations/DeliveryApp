@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useCallback } from 'react';
+import React, { useState, useEffect, useContext, useCallback, useRef } from 'react';
 import { AuthContext } from '../context/AuthContext';
 import { 
     View, 
@@ -12,7 +12,7 @@ import {
     Alert,
     Modal,
     Keyboard,
-    RefreshControl // Added RefreshControl
+    RefreshControl
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather } from '@expo/vector-icons';
@@ -38,9 +38,12 @@ const THEME = {
 
 export default function HomeScreen({ navigation }) {
     const { user } = useContext(AuthContext);
+    const scrollViewRef = useRef(null);
+    const [productsSectionY, setProductsSectionY] = useState(0);
+
     const [products, setProducts] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false); // Added refreshing state
+    const [refreshing, setRefreshing] = useState(false);
   
     const [selectedCategory, setSelectedCategory] = useState('All');
     const [searchQuery, setSearchQuery] = useState(''); 
@@ -75,7 +78,6 @@ export default function HomeScreen({ navigation }) {
         }, [])
     );
 
-    // Added onRefresh function for pull-to-refresh
     const onRefresh = useCallback(async () => {
         setRefreshing(true);
         fetchProducts();
@@ -83,6 +85,14 @@ export default function HomeScreen({ navigation }) {
         await fetchSavedAddress();
         setRefreshing(false);
     }, []);
+
+    const handleScrollToProducts = useCallback(() => {
+        Keyboard.dismiss();
+        scrollViewRef.current?.scrollTo({
+            y: Math.max(0, productsSectionY - 12),
+            animated: true,
+        });
+    }, [productsSectionY]);
 
     const fetchActiveCartAndOrders = async () => {
         try {
@@ -94,12 +104,15 @@ export default function HomeScreen({ navigation }) {
             const orderData = await orderRes.json();
             
             if (orderData.orders && orderData.orders.length > 0) {
-                const latestOrder = orderData.orders[0];
-                if (latestOrder.orderStatus !== 'Delivered' && latestOrder.orderStatus !== 'Cancelled') {
-                    setActiveOrder(latestOrder);
-                } else {
-                    setActiveOrder(null);
-                }
+                const ongoingInstantOrder = orderData.orders.find(
+                    (order) =>
+                        order.deliveryType !== 'scheduled' &&
+                        order.orderStatus !== 'Delivered' &&
+                        order.orderStatus !== 'Cancelled'
+                );
+                setActiveOrder(ongoingInstantOrder || null);
+            } else {
+                setActiveOrder(null);
             }
 
             const cartRes = await fetch(`${process.env.EXPO_PUBLIC_API_URL}/api/cart`, { headers });
@@ -153,7 +166,6 @@ export default function HomeScreen({ navigation }) {
             return;
         }
 
-        // 2. If no cache, try to fetch their saved addresses from the backend
         try {
             const token = await AsyncStorage.getItem('authToken');
             if (token) {
@@ -167,7 +179,6 @@ export default function HomeScreen({ navigation }) {
                     setCurrentAddress(firstAddress);
                     await AsyncStorage.setItem('cachedAddress', firstAddress);
                     
-                    // Also store coordinates if available so checkout works seamlessly
                     if (data.addresses[0].location) {
                         await AsyncStorage.setItem('activeLat', data.addresses[0].location.latitude.toString());
                         await AsyncStorage.setItem('activeLng', data.addresses[0].location.longitude.toString());
@@ -179,12 +190,10 @@ export default function HomeScreen({ navigation }) {
             console.error("Fallback address fetch failed:", err);
         }
 
-        // 3. If no cache and no saved addresses, show a neutral prompt instead of an error
         setCurrentAddress("Select Delivery Location");
     };
 
     const handleGetGPSLocation = async (isManualClick = false) => {
-        // ALWAYS show feedback if the user manually clicked it
         if (isManualClick || currentAddress === "Fetching location...") {
             setCurrentAddress("Fetching GPS...");
         }
@@ -234,7 +243,6 @@ export default function HomeScreen({ navigation }) {
         } catch (error) {
             console.log("GPS fetch failed (Location might be off).", error.message);
             
-            // If they explicitly clicked the button, tell them WHY it didn't work
             if (isManualClick) {
                 Alert.alert(
                     "Location Unavailable", 
@@ -259,8 +267,8 @@ export default function HomeScreen({ navigation }) {
             <SafeAreaView style={styles.safeArea}>
                 <StatusBar barStyle="dark-content" backgroundColor={THEME.surface} />
                 
-                {/* Attached RefreshControl to ScrollView */}
                 <ScrollView 
+                    ref={scrollViewRef}
                     showsVerticalScrollIndicator={false} 
                     contentContainerStyle={styles.scrollContent} 
                     keyboardShouldPersistTaps="handled"
@@ -382,14 +390,16 @@ export default function HomeScreen({ navigation }) {
                         )}
                     </View>
 
-                    <PromoBanner />
+                    <PromoBanner onPress={handleScrollToProducts} onOfferPress={handleScrollToProducts} />
                     
                     <CategoryList 
                         selectedCategory={selectedCategory} 
                         onSelectCategory={setSelectedCategory} 
                     />
 
-                    <ProductGrid products={categoryFilteredProducts} isLoading={isLoading} />
+                    <View onLayout={(e) => setProductsSectionY(e.nativeEvent.layout.y)}>
+                        <ProductGrid products={categoryFilteredProducts} isLoading={isLoading} />
+                    </View>
 
                 </ScrollView>
             </SafeAreaView>
@@ -440,7 +450,6 @@ export default function HomeScreen({ navigation }) {
                         <TouchableOpacity 
                             style={styles.locationOption}
                             onPress={() => {
-                                // ADD 'true' HERE to indicate a manual click
                                 handleGetGPSLocation(true); 
                                 setLocationModalVisible(false);
                             }}

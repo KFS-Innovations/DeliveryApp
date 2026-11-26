@@ -3,14 +3,20 @@ import { View, Text, StyleSheet, TouchableOpacity, Image } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { COLORS } from '../components/theme';
 
-export default function PromoBanner() {
+export default function PromoBanner({ onPress, onOfferPress }) {
+  const handleBannerPress = onPress || onOfferPress;
+
   return (
     <View>
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Special Offers</Text>
       </View>
 
-      <TouchableOpacity style={styles.bannerContainer}>
+      <TouchableOpacity
+        style={styles.bannerContainer}
+        activeOpacity={0.88}
+        onPress={handleBannerPress}
+      >
         <LinearGradient
           colors={['#1F2937', '#0F172A']}
           start={{ x: 0, y: 0 }}
@@ -24,15 +30,19 @@ export default function PromoBanner() {
               <Text style={styles.discountOff}> OFF</Text>
             </View>
             <Text style={styles.promoDesc}>Valid only for today!</Text>
-            <TouchableOpacity style={styles.orderNowBtn}>
+            <TouchableOpacity
+              style={styles.orderNowBtn}
+              activeOpacity={0.8}
+              onPress={handleBannerPress}
+            >
               <Text style={styles.orderNowText}>Order Now</Text>
             </TouchableOpacity>
           </View>
-          
+
           <View style={styles.darkBannerRight}>
-            <Image 
-              source={{ uri: 'https://i.postimg.cc/85cnb05S/Farm-fresh-produce-1366x768.jpg' }} 
-              style={styles.darkBannerImage} 
+            <Image
+              source={{ uri: 'https://i.postimg.cc/85cnb05S/Farm-fresh-produce-1366x768.jpg' }}
+              style={styles.darkBannerImage}
             />
           </View>
         </LinearGradient>
