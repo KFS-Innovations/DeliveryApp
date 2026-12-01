@@ -27,9 +27,15 @@ const THEME = {
     danger: '#EF4444' 
 };
 
-const STATUS_STEPS = [
+const getStatusSteps = (isScheduled, scheduledLabel) => [
     { id: 'Placed', label: 'Order Placed', desc: 'Waiting for seller approval' },
-    { id: 'Preparing', label: 'Processing Order', desc: 'The seller is packing your items' },
+    {
+        id: 'Preparing',
+        label: 'Processing Order',
+        desc: isScheduled
+            ? `Your order is accepted and will be delivered on ${scheduledLabel}`
+            : 'The seller is packing your items'
+    },
     { id: 'Out for Delivery', label: 'Out for Delivery', desc: 'Your order is on the way' },
     { id: 'Delivered', label: 'Delivered', desc: 'Enjoy your purchase!' }
 ];
@@ -50,6 +56,37 @@ const formatScheduledSlot = (orderData) => {
         minute: '2-digit',
         hour12: true
     });
+};
+
+const splitScheduledDateAndTime = (orderData) => {
+    const label = formatScheduledSlot(orderData);
+    if (!label) return { dateLine: '', timeLine: '' };
+
+    const timeRangeMatch = label.match(
+        /(\d{1,2}:\d{2}\s*(?:AM|PM)\s*[–-]\s*\d{1,2}:\d{2}\s*(?:AM|PM))/i
+    );
+    if (timeRangeMatch) {
+        const timeLine = timeRangeMatch[1].trim();
+        const dateLine = label
+            .replace(timeRangeMatch[0], '')
+            .replace(/,\s*$/, '')
+            .trim();
+        return { dateLine, timeLine };
+    }
+
+    const parts = label.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+        const lastPart = parts[parts.length - 1];
+        const looksLikeTime = /\d{1,2}:\d{2}\s*(?:AM|PM)/i.test(lastPart);
+        if (looksLikeTime) {
+            return {
+                dateLine: parts.slice(0, -1).join(', '),
+                timeLine: lastPart
+            };
+        }
+    }
+
+    return { dateLine: label, timeLine: '' };
 };
 
 export default function OrderStatusScreen({ route, navigation }) {
@@ -85,11 +122,6 @@ export default function OrderStatusScreen({ route, navigation }) {
         } finally {
             setLoading(false);
         }
-    };
-
-    const getActiveStepIndex = () => {
-        if (!order) return 0;
-        return STATUS_STEPS.findIndex(step => step.id === order.orderStatus);
     };
 
     const handleCallDriver = () => {
@@ -199,7 +231,9 @@ export default function OrderStatusScreen({ route, navigation }) {
     const isCancelled = order.orderStatus === 'Cancelled';
     const isScheduled = order.deliveryType === 'scheduled';
     const scheduledLabel = formatScheduledSlot(order);
-    const activeStepIndex = getActiveStepIndex();
+    const { dateLine, timeLine } = splitScheduledDateAndTime(order);
+    const statusSteps = getStatusSteps(isScheduled, scheduledLabel);
+    const activeStepIndex = statusSteps.findIndex(step => step.id === order.orderStatus);
     
     const shopName = order?.items?.[0]?.productId?.sellerId?.shopName || order?.items?.[0]?.productId?.shop || "Official Store";
     const shopPhone = order?.items?.[0]?.productId?.sellerId?.contactNumber || order?.items?.[0]?.productId?.sellerPhone || "+91 98765 43210";
@@ -253,7 +287,12 @@ export default function OrderStatusScreen({ route, navigation }) {
 
                             {order.orderStatus !== 'Delivered' && (
                                 isScheduled ? (
-                                    <Text style={styles.scheduledSlotText}>{scheduledLabel}</Text>
+                                    <View style={styles.scheduledSlotStack}>
+                                        <Text style={styles.scheduledDateText}>{dateLine}</Text>
+                                        {!!timeLine && (
+                                            <Text style={styles.scheduledTimeText}>{timeLine}</Text>
+                                        )}
+                                    </View>
                                 ) : (
                                     <Text style={styles.etaTime}>{getEstimatedTime(order.orderStatus, order)}</Text>
                                 )
@@ -267,10 +306,10 @@ export default function OrderStatusScreen({ route, navigation }) {
                         <View style={styles.card}>
                             <Text style={styles.sectionTitle}>Tracking Status</Text>
                             <View style={styles.timelineContainer}>
-                                {STATUS_STEPS.map((step, index) => {
+                                {statusSteps.map((step, index) => {
                                     const isCompleted = index <= activeStepIndex;
                                     const isCurrent = index === activeStepIndex;
-                                    const isLast = index === STATUS_STEPS.length - 1;
+                                    const isLast = index === statusSteps.length - 1;
 
                                     return (
                                         <View key={step.id} style={styles.timelineRow}>
@@ -430,7 +469,9 @@ const styles = StyleSheet.create({
     etaHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
     etaTitle: { fontSize: 15, fontWeight: '600', color: THEME.textMuted, marginLeft: 8 },
     etaTime: { fontSize: 32, fontWeight: '800', color: THEME.textDark, marginBottom: 16 },
-    scheduledSlotText: { fontSize: 18, fontWeight: '800', color: THEME.textDark, textAlign: 'center', marginBottom: 16 },
+    scheduledSlotStack: { alignItems: 'center', marginBottom: 16, gap: 4 },
+    scheduledDateText: { fontSize: 19, fontWeight: '800', color: THEME.textDark, textAlign: 'center' },
+    scheduledTimeText: { fontSize: 15, fontWeight: '700', color: THEME.success, textAlign: 'center' },
     amountBadge: { backgroundColor: '#ECFDF5', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20 },
     amountText: { fontSize: 14, fontWeight: '700', color: THEME.primary },
     
@@ -488,9 +529,9 @@ const styles = StyleSheet.create({
     
     summaryDivider: { height: 1, backgroundColor: THEME.border, marginVertical: 16 },
     
-    summaryRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 },
-    summaryLabel: { fontSize: 14, color: THEME.textMuted },
-    summaryValue: { fontSize: 14, fontWeight: '600', color: THEME.textDark },
+    summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12 },
+    summaryLabel: { fontSize: 14, color: THEME.textMuted, flexShrink: 0 },
+    summaryValue: { fontSize: 14, fontWeight: '600', color: THEME.textDark, flex: 1, flexShrink: 1, textAlign: 'right' },
     
     summaryTotalRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 8, paddingTop: 16, borderTopWidth: 1, borderTopColor: THEME.border, borderStyle: 'dashed' },
     summaryTotalLabel: { fontSize: 16, fontWeight: '800', color: THEME.textDark },
