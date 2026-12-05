@@ -29,7 +29,46 @@ const COLORS = {
 
 const API_ROOT_URL = (process.env.EXPO_PUBLIC_API_URL || '').trim().replace(/\/+$/, '');
 
-// Helper to read store open status across common cart item shapes
+const roundQty = (val) => Math.round(Number(val) * 10) / 10;
+
+const getItemProductId = (item) => {
+    if (!item) return '';
+    if (typeof item.productId === 'object' && item.productId !== null) {
+        return String(item.productId._id || item.productId.id || '');
+    }
+    return String(item.productId || item._id || '');
+};
+
+const getUnitConfig = (item) => {
+    const rawCategory = String(
+        item?.category ||
+        item?.productId?.category ||
+        ''
+    ).trim().toLowerCase();
+
+    const titleLower = String(item?.title || item?.name || '').toLowerCase();
+    const qty = Number(item?.quantity) || 0;
+    const hasHalfUnitQty = Math.abs((qty * 2) % 2) === 1;
+
+    if (['veg', 'vegetable', 'vegetables', 'fruits', 'fruit', 'meat', 'fish', 'seafood'].includes(rawCategory)) {
+        return { unit: 'kg', step: 0.5, min: 0.5 };
+    }
+
+    if (['dairy', 'milk'].includes(rawCategory) || titleLower.includes('milk')) {
+        return { unit: 'L', step: 0.5, min: 0.5 };
+    }
+
+    if (['coconut', 'coconuts'].includes(rawCategory)) {
+        return { unit: 'pcs', step: 1, min: 1 };
+    }
+
+    if (hasHalfUnitQty) {
+        return { unit: 'L', step: 0.5, min: 0.5 };
+    }
+
+    return { unit: 'pcs', step: 1, min: 1 };
+};
+
 const isCartItemShopOpen = (item) => {
     if (typeof item?.sellerId?.isOpen === 'boolean') return item.sellerId.isOpen;
     if (typeof item?.isStoreOpen === 'boolean') return item.isStoreOpen;
@@ -52,13 +91,18 @@ export default function CartScreen({ navigation }) {
         }, [])
     );
 
+    const calculateTotal = (items) => {
+        const total = items.reduce((sum, item) => sum + ((Number(item.price) || 0) * (Number(item.quantity) || 0)), 0);
+        setTotalPrice(roundQty(total));
+    };
+
     const fetchCart = async () => {
         try {
             const token = await AsyncStorage.getItem('authToken');
             const activeLat = await AsyncStorage.getItem('activeLat');
             const activeLng = await AsyncStorage.getItem('activeLng');
 
-            const API_URL = `${API_ROOT_URL}/api/cart?lat=${activeLat}&lng=${activeLng}`;
+            const API_URL = `${API_ROOT_URL}/api/cart?lat=${activeLat || ''}&lng=${activeLng || ''}`;
 
             const response = await fetch(API_URL, {
                 headers: { 'Authorization': `Bearer ${token}` }
@@ -66,7 +110,7 @@ export default function CartScreen({ navigation }) {
 
             const textResponse = await response.text();
             const data = JSON.parse(textResponse);
-            const latestItems = data.items || [];
+            const latestItems = Array.isArray(data.items) ? data.items : [];
 
             setCartItems(latestItems);
             calculateTotal(latestItems);
@@ -95,16 +139,13 @@ export default function CartScreen({ navigation }) {
         navigation.navigate('Checkout');
     };
 
-    const calculateTotal = (items) => {
-        const total = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-        setTotalPrice(total);
-    };
-
-    const updateQuantity = async (productId, newQuantity) => {
-        if (newQuantity < 1) return;
+    const updateQuantity = async (productId, rawNewQuantity, minQty = 1) => {
+        const targetId = String(productId);
+        const newQuantity = roundQty(rawNewQuantity);
+        if (!targetId || newQuantity < minQty) return;
 
         const updatedItems = cartItems.map(item =>
-            item.productId === productId ? { ...item, quantity: newQuantity } : item
+            getItemProductId(item) === targetId ? { ...item, quantity: newQuantity } : item
         );
         setCartItems(updatedItems);
         calculateTotal(updatedItems);
@@ -113,28 +154,34 @@ export default function CartScreen({ navigation }) {
             const token = await AsyncStorage.getItem('authToken');
             const API_URL = `${API_ROOT_URL}/api/cart/update`;
 
-            await fetch(API_URL, {
+            const response = await fetch(API_URL, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${token}`
                 },
-                body: JSON.stringify({ productId, quantity: newQuantity })
+                body: JSON.stringify({ productId: targetId, quantity: newQuantity })
             });
+
+            if (!response.ok) {
+                console.warn("Cart update rejected by server, syncing cart...");
+                await fetchCart();
+            }
         } catch (error) {
             console.error("Backend quantity update failed", error);
-            fetchCart();
+            await fetchCart();
         }
     };
 
     const removeItem = async (productId) => {
-        const updatedItems = cartItems.filter(item => item.productId !== productId);
+        const targetId = String(productId);
+        const updatedItems = cartItems.filter(item => getItemProductId(item) !== targetId);
         setCartItems(updatedItems);
         calculateTotal(updatedItems);
 
         try {
             const token = await AsyncStorage.getItem('authToken');
-            const API_URL = `${API_ROOT_URL}/api/cart/remove/${productId}`;
+            const API_URL = `${API_ROOT_URL}/api/cart/remove/${targetId}`;
 
             await fetch(API_URL, {
                 method: 'DELETE',
@@ -142,14 +189,19 @@ export default function CartScreen({ navigation }) {
             });
         } catch (error) {
             console.error("Item removal failed", error);
-            fetchCart();
+            await fetchCart();
         }
     };
 
     const hasClosedShopItems = cartItems.some((item) => !isCartItemShopOpen(item));
 
-    const renderItem = ({ item }) => {
+    const renderItem = ({ item, index }) => {
+        const pid = getItemProductId(item) || String(index);
         const shopOpen = isCartItemShopOpen(item);
+        const { unit, step, min } = getUnitConfig(item);
+        const currentQty = roundQty(Number(item.quantity) || min);
+        const unitPrice = Number(item.price) || 0;
+        const lineTotal = (unitPrice * currentQty).toFixed(2);
 
         return (
             <View style={[styles.cartItem, !shopOpen && styles.closedCartItem]}>
@@ -157,7 +209,7 @@ export default function CartScreen({ navigation }) {
                 <View style={styles.itemDetails}>
                     <View style={styles.titleRow}>
                         <Text style={styles.itemTitle} numberOfLines={2}>{item.title}</Text>
-                        <TouchableOpacity onPress={() => removeItem(item.productId)} style={styles.removeBtn}>
+                        <TouchableOpacity onPress={() => removeItem(pid)} style={styles.removeBtn}>
                             <Feather name="trash-2" size={18} color={COLORS.danger} />
                         </TouchableOpacity>
                     </View>
@@ -170,19 +222,25 @@ export default function CartScreen({ navigation }) {
                         </View>
                     )}
 
-                    <Text style={styles.itemPrice}>₹{item.price ? item.price.toFixed(2) : '0.00'}</Text>
+                    <View style={styles.priceRow}>
+                        <Text style={styles.itemPrice}>₹{lineTotal}</Text>
+                        <Text style={styles.unitRateText}>
+                            (₹{unitPrice.toFixed(2)} / {unit})
+                        </Text>
+                    </View>
+
                     <View style={styles.quantityContainer}>
                         <TouchableOpacity
-                            onPress={() => updateQuantity(item.productId, item.quantity - 1)}
-                            style={styles.qtyBtn}
-                            disabled={!shopOpen}
+                            onPress={() => updateQuantity(pid, currentQty - step, min)}
+                            style={[styles.qtyBtn, (!shopOpen || currentQty <= min) && { opacity: 0.45 }]}
+                            disabled={!shopOpen || currentQty <= min}
                         >
                             <Feather name="minus" size={16} color={COLORS.textDark} />
                         </TouchableOpacity>
-                        <Text style={styles.qtyText}>{item.quantity}</Text>
+                        <Text style={styles.qtyText}>{currentQty} {unit}</Text>
                         <TouchableOpacity
-                            onPress={() => updateQuantity(item.productId, item.quantity + 1)}
-                            style={styles.qtyBtn}
+                            onPress={() => updateQuantity(pid, currentQty + step, min)}
+                            style={[styles.qtyBtn, !shopOpen && { opacity: 0.45 }]}
                             disabled={!shopOpen}
                         >
                             <Feather name="plus" size={16} color={COLORS.textDark} />
@@ -226,7 +284,7 @@ export default function CartScreen({ navigation }) {
                 <View style={styles.flexContainer}>
                     <FlatList
                         data={cartItems}
-                        keyExtractor={(item) => item.productId.toString()}
+                        keyExtractor={(item, index) => getItemProductId(item) || String(index)}
                         renderItem={renderItem}
                         contentContainerStyle={styles.listContainer}
                         showsVerticalScrollIndicator={false}
@@ -302,10 +360,19 @@ const styles = StyleSheet.create({
     titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
     itemTitle: { fontSize: 16, fontWeight: '700', color: COLORS.textDark, flex: 1, marginRight: 8, lineHeight: 22 },
     removeBtn: { backgroundColor: COLORS.dangerLight, padding: 8, borderRadius: 12, marginTop: -4, marginRight: -4 },
-    itemPrice: { fontSize: 16, color: COLORS.primary, fontWeight: '800', marginTop: 4, marginBottom: 12 },
+    priceRow: {
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        flexWrap: 'wrap',
+        gap: 6,
+        marginTop: 4,
+        marginBottom: 12
+    },
+    itemPrice: { fontSize: 16, color: COLORS.primary, fontWeight: '800' },
+    unitRateText: { fontSize: 12, color: COLORS.textMuted, fontWeight: '500' },
     quantityContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.background, borderRadius: 12, alignSelf: 'flex-start', padding: 4 },
     qtyBtn: { padding: 8, backgroundColor: COLORS.card, borderRadius: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 4, elevation: 1 },
-    qtyText: { fontSize: 15, fontWeight: '700', color: COLORS.textDark, paddingHorizontal: 16 },
+    qtyText: { fontSize: 14, fontWeight: '700', color: COLORS.textDark, paddingHorizontal: 12 },
     emptyContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
     emptyIconCircle: { width: 100, height: 100, borderRadius: 50, backgroundColor: COLORS.border, justifyContent: 'center', alignItems: 'center', marginBottom: 24 },
     emptyTitle: { fontSize: 22, fontWeight: '800', color: COLORS.textDark, marginBottom: 8 },
