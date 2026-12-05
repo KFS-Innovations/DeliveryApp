@@ -28,7 +28,8 @@ const getUnitConfig = (category) => {
     case 'fish':
       return { unit: 'kg', step: 0.5, min: 0.5 };
     case 'dairy':
-      return { unit: 'L', step: 1, min: 1 };
+      return { unit: 'L', step: 0.5, min: 0.5 };
+    case 'coconut':
     case 'coconuts':
     default:
       return { unit: 'pcs', step: 1, min: 1 };

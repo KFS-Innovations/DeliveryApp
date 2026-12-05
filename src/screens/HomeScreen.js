@@ -145,14 +145,36 @@ export default function HomeScreen({ navigation }) {
         try {
             const token = await AsyncStorage.getItem('authToken');
             if (!token) return;
-            
-            const API_URL = `${process.env.EXPO_PUBLIC_API_URL}/api/users/address`;
 
+            const API_URL = `${process.env.EXPO_PUBLIC_API_URL}/api/users/address`;
             const res = await fetch(API_URL, { headers: { 'Authorization': `Bearer ${token}` } });
             const data = await res.json();
-            
-            if (data.addresses && data.addresses.length > 0) {
-                setSavedAddresses(data.addresses);
+            const addresses = data.addresses || [];
+
+            setSavedAddresses(addresses);
+
+            const cached = await AsyncStorage.getItem('cachedAddress');
+
+            if (addresses.length === 0) {
+                // All saved addresses were deleted — clear stale cache unless a fresh GPS address is active
+                if (cached) {
+                    await AsyncStorage.multiRemove(['cachedAddress', 'activeLat', 'activeLng']);
+                }
+                setCurrentAddress("Select Delivery Location");
+                return;
+            }
+
+            // If the currently cached address was deleted, fall back to the first remaining saved address
+            const stillExists = cached && addresses.some((addr) => addr.fullAddress === cached);
+            if (!stillExists) {
+                const nextAddr = addresses[0];
+                setCurrentAddress(nextAddr.fullAddress);
+                await AsyncStorage.setItem('cachedAddress', nextAddr.fullAddress);
+
+                if (nextAddr.location?.latitude && nextAddr.location?.longitude) {
+                    await AsyncStorage.setItem('activeLat', nextAddr.location.latitude.toString());
+                    await AsyncStorage.setItem('activeLng', nextAddr.location.longitude.toString());
+                }
             }
         } catch (error) {
             console.error("Error fetching saved address:", error);
@@ -254,6 +276,21 @@ export default function HomeScreen({ navigation }) {
         }
     };
 
+    const hasNoSavedAddress =
+        savedAddresses.length === 0 &&
+        (!currentAddress ||
+            currentAddress === "Select Delivery Location" ||
+            currentAddress === "Fetching location..." ||
+            currentAddress === "Fetching GPS...");
+
+    const handleTopAddressPress = () => {
+        if (hasNoSavedAddress) {
+            navigation.navigate('SavedAddresses');
+        } else {
+            setLocationModalVisible(true);
+        }
+    };
+
     const categoryFilteredProducts = selectedCategory === 'All' 
         ? products 
         : products.filter(product => product.category === selectedCategory);
@@ -296,14 +333,27 @@ export default function HomeScreen({ navigation }) {
                                 
                                 <TouchableOpacity 
                                     style={styles.addressSelector}
-                                    onPress={() => setLocationModalVisible(true)}
+                                    onPress={handleTopAddressPress}
                                 >
-                                    <Text style={styles.addressText} numberOfLines={1}>
-                                        {currentAddress.length > 22 
-                                            ? `${currentAddress.substring(0, 14)}..` 
-                                            : currentAddress}
+                                    <Text
+                                        style={[
+                                            styles.addressText,
+                                            hasNoSavedAddress && { color: THEME.primary }
+                                        ]}
+                                        numberOfLines={1}
+                                    >
+                                        {hasNoSavedAddress
+                                            ? "+ Add Delivery Address"
+                                            : currentAddress.length > 22
+                                                ? `${currentAddress.substring(0, 14)}..`
+                                                : currentAddress}
                                     </Text>
-                                    <Ionicons name="caret-down" size={14} color={THEME.primary} style={{ marginLeft: 4 }} />
+                                    <Ionicons
+                                        name={hasNoSavedAddress ? "chevron-forward" : "caret-down"}
+                                        size={14}
+                                        color={THEME.primary}
+                                        style={{ marginLeft: 4 }}
+                                    />
                                 </TouchableOpacity>
                             </View>
                         </View>
@@ -497,17 +547,45 @@ export default function HomeScreen({ navigation }) {
                                         </View>
                                     </TouchableOpacity>
                                 ))}
+
+                                <TouchableOpacity 
+                                    style={[styles.locationOption, { marginTop: 4 }]}
+                                    onPress={() => {
+                                        setLocationModalVisible(false);
+                                        navigation.navigate('SavedAddresses');
+                                    }}
+                                >
+                                    <View style={[styles.locationIconBox, { backgroundColor: '#ECFDF5' }]}>
+                                        <Feather name="plus" size={20} color={THEME.primary} />
+                                    </View>
+                                    <View style={styles.locationOptionTextContainer}>
+                                        <Text style={[styles.locationOptionTitle, { color: THEME.primary }]}>
+                                            Add New Address
+                                        </Text>
+                                    </View>
+                                </TouchableOpacity>
                             </View>
                         ) : (
-                            <View style={styles.locationOption}>
-                                <View style={[styles.locationIconBox, { backgroundColor: '#F1F5F9' }]}>
-                                    <Feather name="map-pin" size={20} color={THEME.textDark} />
+                            <TouchableOpacity 
+                                style={styles.locationOption}
+                                onPress={() => {
+                                    setLocationModalVisible(false);
+                                    navigation.navigate('SavedAddresses');
+                                }}
+                            >
+                                <View style={[styles.locationIconBox, { backgroundColor: '#ECFDF5' }]}>
+                                    <Feather name="plus" size={20} color={THEME.primary} />
                                 </View>
                                 <View style={styles.locationOptionTextContainer}>
-                                    <Text style={styles.locationOptionTitle}>Saved Addresses</Text>
-                                    <Text style={styles.locationOptionSub}>No address saved yet</Text>
+                                    <Text style={[styles.locationOptionTitle, { color: THEME.primary }]}>
+                                        Add Saved Address
+                                    </Text>
+                                    <Text style={styles.locationOptionSub}>
+                                        No address saved yet — tap to add one
+                                    </Text>
                                 </View>
-                            </View>
+                                <Feather name="chevron-right" size={18} color={THEME.primary} />
+                            </TouchableOpacity>
                         )}
                     </View>
                 </View>

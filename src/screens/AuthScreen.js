@@ -235,12 +235,12 @@ export default function AuthScreen({ navigation }) {
               </View>
             </View>
             
-            {/* Forgot Password */}
+            {/* Forgot Password
             {isLogin && (
               <TouchableOpacity style={styles.forgotPassword}>
                 <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
               </TouchableOpacity>
-            )}
+            )} */}
 
             {/* Submit Button */}
             <TouchableOpacity 
@@ -334,6 +334,7 @@ const styles = StyleSheet.create({
   forgotPasswordText: { fontSize: 13, fontWeight: '700', color: '#10B981' },
   
   primaryButton: { 
+    marginTop: 12,
     backgroundColor: '#10B981', 
     borderRadius: 16, 
     height: 56, 
